@@ -1,0 +1,115 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// get_downloaded_filename.dg
+//
+// Returns the most-recently-downloaded file name in both Chrome and Edge.
+//
+// Problem with the original approach
+// ───────────────────────────────────
+// Hard-coded shadow-DOM selector chains break silently every time the browser
+// ships a downloads-page redesign, because every component tag name, id, or
+// CSS class in the chain can change without notice.
+//
+// This version fixes that with three layers of resilience:
+//   1. chrome.downloads API  – a stable, versioned contract that browsers
+//      intentionally preserve across updates.
+//   2. Multiple shadow-DOM paths tried in order – so one path breaking does
+//      not kill the whole script; it simply falls through to the next.
+//   3. Generic element scan  – last-resort heuristic that finds any
+//      downloads-item / download-item shadow root and reads its text.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Navigate to the downloads page first so the DOM is ready.
+open browser with url "chrome://downloads";
+
+// Give the page a moment to fully render its shadow DOM.
+wait for 2000 milliseconds;
+
+// ── Robust JS that works across Chrome/Edge versions ──────────────────────
+
+getDownloadedFileName =
+  "(function getLastDownloadedFileName() {" +
+
+  // ── Layer 1: chrome.downloads API (most stable) ─────────────────────────
+  "  if (typeof chrome !== 'undefined' && chrome.downloads && chrome.downloads.search) {" +
+  "    return new Promise(function(resolve) {" +
+  "      chrome.downloads.search(" +
+  "        { limit: 1, orderBy: ['-startTime'], state: 'complete' }," +
+  "        function(items) {" +
+  "          if (items && items.length > 0) {" +
+  "            var full = items[0].filename || '';" +
+  "            resolve(full.split(/[/\\\\]/).pop());" +
+  "          } else { resolve(null); }" +
+  "        }" +
+  "      );" +
+  "    });" +
+  "  }" +
+
+  // ── Layer 2: Shadow-DOM traversal, multiple fallback paths ───────────────
+  "  function shadowQuery(root, sel) {" +
+  "    try { return root && root.shadowRoot ? root.shadowRoot.querySelector(sel) : null; }" +
+  "    catch(_) { return null; }" +
+  "  }" +
+  "  function tryPath(steps, doc) {" +
+  "    try {" +
+  "      var node = doc;" +
+  "      for (var i = 0; i < steps.length; i++) {" +
+  "        node = (i === 0)" +
+  "          ? doc.querySelector(steps[i])" +
+  "          : (shadowQuery(node, steps[i]) || (node && node.querySelector && node.querySelector(steps[i])));" +
+  "        if (!node) return null;" +
+  "      }" +
+  "      return node.textContent ? node.textContent.trim() : null;" +
+  "    } catch(_) { return null; }" +
+  "  }" +
+
+  // Chrome paths: ordered from oldest known build to newest
+  "  var chromePaths = [" +
+  "    ['downloads-manager','#downloadsList','downloads-item','#fileLink']," +
+  "    ['downloads-manager','#downloadsList','downloads-item','#file-link']," +
+  "    ['downloads-manager','downloads-item-view','.title-area .filename-link']," +
+  "    ['cr-router-view','downloads-page','downloads-list','downloads-item','.title']," +
+  "    ['downloads-manager','downloads-item','.title']," +
+  "    ['downloads-manager','downloads-item','[id*=\"file\"]']" +
+  "  ];" +
+
+  // Edge paths: ordered from oldest known build to newest
+  "  var edgePaths = [" +
+  "    ['downloads-full-page-app','downloads-list','download-group','download-item','.title']," +
+  "    ['downloads-full-page-app','downloads-list','download-item','.title']," +
+  "    ['downloads-full-page-app','download-item','.filename']," +
+  "    ['downloads-full-page-app','download-item','[aria-label]']" +
+  "  ];" +
+
+  "  var isEdge = /edge|edg\\//i.test(navigator.userAgent);" +
+  "  var paths = isEdge ? edgePaths.concat(chromePaths) : chromePaths.concat(edgePaths);" +
+  "  for (var p = 0; p < paths.length; p++) {" +
+  "    var r = tryPath(paths[p], document);" +
+  "    if (r) return r;" +
+  "  }" +
+
+  // ── Layer 3: Generic scan for any downloads-item shadow root ────────────
+  "  try {" +
+  "    var els = document.querySelectorAll('downloads-item,download-item');" +
+  "    for (var c = 0; c < els.length; c++) {" +
+  "      var sr = els[c].shadowRoot; if (!sr) continue;" +
+  "      var lnk = sr.querySelector('#file-link,#fileLink,.title,.filename-link,a[href]');" +
+  "      if (lnk) { var t = lnk.textContent.trim(); if (t) return t; }" +
+  "    }" +
+  "  } catch(_) {}" +
+
+  "  return null;" +
+  "})();";
+
+// ── Execute and retrieve the file name ────────────────────────────────────
+fileName = executeJS(getDownloadedFileName);
+
+if(fileName == null || fileName == "")
+{
+  // Fallback: log for debugging – inspect shadow DOM manually to add new path
+  info "Could not determine downloaded file name. The browser DOM may have changed.";
+  info "Open DevTools on the downloads page and run: document.querySelector('YOUR-ROOT-TAG').shadowRoot to find the new path.";
+}
+else
+{
+  info "Last downloaded file: " + fileName;
+}
